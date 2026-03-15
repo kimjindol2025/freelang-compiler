@@ -2,6 +2,8 @@
 
 pub mod shared_memory;
 pub mod parallel_compiler;
+pub mod executor;
 
 pub use shared_memory::{TokenCache, SharedState, WorkItem};
 pub use parallel_compiler::{ParallelCompiler, CompileResult};
+pub use executor::{Executor, Environment, Value, Expr, Stmt};
