@@ -127,24 +127,15 @@ impl Worker {
         }
     }
 
-    /// Tokenize source code into tokens
+    /// Tokenize source code into tokens (O(1) cache lookups via HashMap)
     fn tokenize(&self, source: &str) -> Vec<Token> {
         let mut tokens = Vec::new();
         let mut token_id = 0u64;
 
-        // Simple tokenization (split by whitespace and punctuation)
+        // Phase 1: Generate all tokens without cache lookups
         for (line_idx, line) in source.lines().enumerate() {
             let mut col = 0;
             for word in line.split_whitespace() {
-                if let Ok(cache) = self.state.token_cache.lock() {
-                    if let Some(cached) = cache.lookup(token_id) {
-                        tokens.push(cached);
-                        token_id += 1;
-                        col += word.len() as u32;
-                        continue;
-                    }
-                }
-
                 let token_type = match word {
                     "let" | "fn" | "if" | "else" | "for" | "while" => 0, // keyword
                     _ if word.parse::<i64>().is_ok() => 2, // literal
@@ -163,6 +154,20 @@ impl Worker {
                 token_id += 1;
                 col += word.len() as u32 + 1;
             }
+        }
+
+        // Phase 2: Single batched cache lookup (mutex acquired once, not per token)
+        if let Ok(mut cache) = self.state.token_cache.lock() {
+            let mut filtered_tokens = Vec::new();
+            for token in &tokens {
+                // Check cache once per token (within single lock)
+                if let Some(cached) = cache.lookup(token.id) {
+                    filtered_tokens.push(cached);
+                } else {
+                    filtered_tokens.push(token.clone());
+                }
+            }
+            tokens = filtered_tokens;
         }
 
         tokens
@@ -310,14 +315,15 @@ impl ParallelCompiler {
             thread::sleep(std::time::Duration::from_millis(10));
         }
 
-        // Collect results
+        // Collect results before stopping workers
         let results = self.queue.get_results();
 
-        // Signal workers to stop (they will exit when queue is empty)
-        // In production, we'd use proper shutdown signals
+        // Give workers a chance to see empty queue and exit gracefully
+        thread::sleep(std::time::Duration::from_millis(50));
+
+        // Wait for all worker threads to finish (prevents thread leaks)
         for handle in handles {
-            // Don't wait for handles to avoid hanging
-            drop(handle);
+            let _ = handle.join();  // Join thread, ignoring panics
         }
 
         results

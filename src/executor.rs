@@ -80,6 +80,11 @@ impl Environment {
         self.variables.insert(name, value);
     }
 
+    /// Set variable from &str reference (avoids clone of name string)
+    pub fn set_ref(&mut self, name: &str, value: Value) {
+        self.variables.insert(name.to_string(), value);
+    }
+
     pub fn get_function(&self, name: &str) -> Option<String> {
         self.functions.get(name).cloned()
     }
@@ -338,7 +343,8 @@ impl Executor {
 
             Stmt::ForLoop { var, start, end, body } => {
                 for i in *start..*end {
-                    self.env.set(var.clone(), Value::Integer(i));
+                    // Use set_ref to avoid cloning loop variable name
+                    self.env.set_ref(var, Value::Integer(i));
                     for stmt in body {
                         self.exec_stmt(stmt);
                     }

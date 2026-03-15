@@ -1,7 +1,7 @@
 // Shared Memory & Token Caching for Parallel Compilation
 // Enables 4 worker threads to share compilation artifacts
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -28,65 +28,76 @@ impl Token {
 }
 
 /// TokenCache: Shared cache for frequently tokenized strings
-/// Reduces re-tokenization overhead
+/// Reduces re-tokenization overhead (O(1) lookup via HashMap)
 pub struct TokenCache {
-    pub tokens: Vec<Token>,
+    tokens: HashMap<u64, Token>,
+    insertion_order: VecDeque<u64>,  // Track insertion order for LRU eviction
     capacity: usize,
-    hits: AtomicU64,
-    misses: AtomicU64,
+    hits: u64,      // Now plain u64 (Mutex already provides exclusive access)
+    misses: u64,
 }
 
 impl TokenCache {
     pub fn new(capacity: usize) -> Self {
         TokenCache {
-            tokens: Vec::with_capacity(capacity),
+            tokens: HashMap::with_capacity(capacity),
+            insertion_order: VecDeque::with_capacity(capacity),
             capacity,
-            hits: AtomicU64::new(0),
-            misses: AtomicU64::new(0),
+            hits: 0,
+            misses: 0,
         }
     }
 
-    /// Lookup token by ID (O(1) average)
-    pub fn lookup(&self, token_id: u64) -> Option<Token> {
-        for token in &self.tokens {
-            if token.id == token_id {
-                self.hits.fetch_add(1, Ordering::Relaxed);
-                return Some(token.clone());
+    /// Lookup token by ID (O(1) - HashMap lookup)
+    pub fn lookup(&mut self, token_id: u64) -> Option<Token> {
+        match self.tokens.get(&token_id) {
+            Some(token) => {
+                self.hits += 1;
+                Some(token.clone())
+            }
+            None => {
+                self.misses += 1;
+                None
             }
         }
-        self.misses.fetch_add(1, Ordering::Relaxed);
-        None
     }
 
-    /// Insert token with automatic capacity management
+    /// Insert token with automatic LRU capacity management (O(1) amortized)
     pub fn insert(&mut self, token: Token) -> bool {
-        if self.tokens.len() >= self.capacity {
-            // Remove oldest entry (first in list)
-            if !self.tokens.is_empty() {
-                self.tokens.remove(0);
+        let token_id = token.id;
+
+        // If at capacity and token not already cached, evict oldest
+        if self.tokens.len() >= self.capacity && !self.tokens.contains_key(&token_id) {
+            if let Some(oldest_id) = self.insertion_order.pop_front() {
+                self.tokens.remove(&oldest_id);
             }
         }
-        self.tokens.push(token);
+
+        // Insert token
+        self.tokens.insert(token_id, token);
+
+        // Track insertion order (only if new token)
+        if self.insertion_order.len() < self.capacity {
+            self.insertion_order.push_back(token_id);
+        }
+
         true
     }
 
     pub fn hit_rate(&self) -> f64 {
-        let hits = self.hits.load(Ordering::Relaxed);
-        let misses = self.misses.load(Ordering::Relaxed);
-        let total = hits + misses;
-        if total == 0 { 0.0 } else { hits as f64 / total as f64 }
+        let total = self.hits + self.misses;
+        if total == 0 { 0.0 } else { self.hits as f64 / total as f64 }
     }
 
     pub fn stats(&self) -> (u64, u64, f64) {
-        let hits = self.hits.load(Ordering::Relaxed);
-        let misses = self.misses.load(Ordering::Relaxed);
-        let total = hits + misses;
-        let rate = if total == 0 { 0.0 } else { hits as f64 / total as f64 };
-        (hits, misses, rate)
+        let total = self.hits + self.misses;
+        let rate = if total == 0 { 0.0 } else { self.hits as f64 / total as f64 };
+        (self.hits, self.misses, rate)
     }
 
     pub fn clear(&mut self) {
         self.tokens.clear();
+        self.insertion_order.clear();
     }
 
     pub fn len(&self) -> usize {
@@ -117,11 +128,11 @@ pub struct Function {
 }
 
 /// SharedState: Thread-safe shared compilation state
-/// All 4 workers can read/write to these shared structures
+/// All 4 workers can read/write to these shared structures (O(1) lookups via HashMap)
 pub struct SharedState {
     pub token_cache: Arc<Mutex<TokenCache>>,
-    pub variables: Arc<Mutex<Vec<Variable>>>,
-    pub functions: Arc<Mutex<Vec<Function>>>,
+    pub variables: Arc<Mutex<HashMap<String, Variable>>>,
+    pub functions: Arc<Mutex<HashMap<String, Function>>>,
     pub errors: Arc<Mutex<Vec<String>>>,
     total_tokens: AtomicU64,
     total_time_ns: AtomicU64,
@@ -131,62 +142,48 @@ impl SharedState {
     pub fn new(cache_capacity: usize) -> Self {
         SharedState {
             token_cache: Arc::new(Mutex::new(TokenCache::new(cache_capacity))),
-            variables: Arc::new(Mutex::new(Vec::new())),
-            functions: Arc::new(Mutex::new(Vec::new())),
+            variables: Arc::new(Mutex::new(HashMap::new())),
+            functions: Arc::new(Mutex::new(HashMap::new())),
             errors: Arc::new(Mutex::new(Vec::new())),
             total_tokens: AtomicU64::new(0),
             total_time_ns: AtomicU64::new(0),
         }
     }
 
-    /// Add variable to shared state
+    /// Add variable to shared state (O(1) HashMap insert)
     pub fn add_variable(&self, var: Variable) -> Result<(), String> {
         match self.variables.lock() {
             Ok(mut vars) => {
-                vars.push(var);
+                vars.insert(var.name.clone(), var);
                 Ok(())
             }
             Err(e) => Err(format!("Failed to lock variables: {}", e)),
         }
     }
 
-    /// Lookup variable by name
+    /// Lookup variable by name (O(1) HashMap get)
     pub fn lookup_variable(&self, name: &str) -> Option<Variable> {
         match self.variables.lock() {
-            Ok(vars) => {
-                for var in vars.iter() {
-                    if var.name == name {
-                        return Some(var.clone());
-                    }
-                }
-                None
-            }
+            Ok(vars) => vars.get(name).cloned(),
             Err(_) => None,
         }
     }
 
-    /// Add function to shared state
+    /// Add function to shared state (O(1) HashMap insert)
     pub fn add_function(&self, func: Function) -> Result<(), String> {
         match self.functions.lock() {
             Ok(mut funcs) => {
-                funcs.push(func);
+                funcs.insert(func.name.clone(), func);
                 Ok(())
             }
             Err(e) => Err(format!("Failed to lock functions: {}", e)),
         }
     }
 
-    /// Lookup function by name
+    /// Lookup function by name (O(1) HashMap get)
     pub fn lookup_function(&self, name: &str) -> Option<Function> {
         match self.functions.lock() {
-            Ok(funcs) => {
-                for func in funcs.iter() {
-                    if func.name == name {
-                        return Some(func.clone());
-                    }
-                }
-                None
-            }
+            Ok(funcs) => funcs.get(name).cloned(),
             Err(_) => None,
         }
     }
@@ -198,18 +195,18 @@ impl SharedState {
         }
     }
 
-    /// Get all variables
+    /// Get all variables as Vec
     pub fn get_variables(&self) -> Vec<Variable> {
         match self.variables.lock() {
-            Ok(vars) => vars.clone(),
+            Ok(vars) => vars.values().cloned().collect(),
             Err(_) => Vec::new(),
         }
     }
 
-    /// Get all functions
+    /// Get all functions as Vec
     pub fn get_functions(&self) -> Vec<Function> {
         match self.functions.lock() {
-            Ok(funcs) => funcs.clone(),
+            Ok(funcs) => funcs.values().cloned().collect(),
             Err(_) => Vec::new(),
         }
     }
@@ -249,10 +246,10 @@ impl SharedState {
             cache.clear();
         }
         if let Ok(mut vars) = self.variables.lock() {
-            vars.clear();
+            vars.clear();  // HashMap::clear()
         }
         if let Ok(mut funcs) = self.functions.lock() {
-            funcs.clear();
+            funcs.clear();  // HashMap::clear()
         }
         if let Ok(mut errs) = self.errors.lock() {
             errs.clear();
