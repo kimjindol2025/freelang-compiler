@@ -1,0 +1,7 @@
+// FreeLang Compiler - Parallel Architecture Library
+
+pub mod shared_memory;
+pub mod parallel_compiler;
+
+pub use shared_memory::{TokenCache, SharedState, WorkItem};
+pub use parallel_compiler::{ParallelCompiler, CompileResult};
