@@ -7,6 +7,10 @@ description = "FreeLang Compiler & VM - Execute Challenge 14 Code"
 
 [dependencies]
 
+[lib]
+name = "freelang_compiler"
+path = "src/lib.rs"
+
 [[bin]]
 name = "freelang"
 path = "src/main.rs"
