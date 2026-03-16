@@ -21,21 +21,70 @@ use std::any::Any;
 // Runtime Error Types
 // ============================================================
 
+/// Runtime error types for the FreeLang executor.
+///
+/// `RuntimeError` represents all possible errors that can occur during
+/// expression evaluation and statement execution. Errors are tracked
+/// without stopping execution, allowing for comprehensive error reporting.
+///
+/// # Examples
+///
+/// ```
+/// use freelang_compiler::RuntimeError;
+///
+/// let error = RuntimeError::DivisionByZero;
+/// println!("{}", error.message());
+/// // Output: Error: division by zero
+///          Hint: check divisor is non-zero
+/// ```
+///
+/// # Error Recovery
+///
+/// The executor continues executing despite errors, accumulating them
+/// in the `errors` field. This allows parsing and executing partial code
+/// while still reporting what went wrong.
 #[derive(Clone, Debug)]
 pub enum RuntimeError {
+    /// Variable referenced but not defined
+    ///
+    /// Occurs when accessing a variable that hasn't been declared.
+    /// Hint provided suggests declaring the variable.
     UndefinedVariable(String),
+
+    /// Function called but not defined
+    ///
+    /// Occurs when calling a function that doesn't exist in the environment.
     UndefinedFunction(String),
+
+    /// Type mismatch during operation
+    ///
+    /// Occurs when an operation expects one type but receives another.
+    /// Includes context about where the error occurred.
     TypeError {
         expected: String,
         got: String,
         context: String,
     },
+
+    /// Division or modulo by zero
+    ///
+    /// Occurs when attempting to divide or take modulo by zero.
+    /// Returns 0 as safe default while recording the error.
     DivisionByZero,
+
+    /// Function called with wrong argument count or type
+    ///
+    /// Occurs when function arguments don't match the function signature.
     ArgumentError {
         func: String,
         expected: usize,
         got: usize,
     },
+
+    /// Operator applied to incompatible types
+    ///
+    /// Occurs when using an operator (like `/` on strings) not supported
+    /// for the given types.
     InvalidOperator {
         op: String,
         types: String,
@@ -81,14 +130,43 @@ impl RuntimeError {
 // Value Type (확장)
 // ============================================================
 
-#[derive(Clone, Debug)]
+/// Runtime value types in FreeLang.
+///
+/// `Value` represents all possible runtime values that can exist during
+/// program execution. It supports integers, booleans, strings, arrays,
+/// structs, functions, and null values.
+///
+/// # Examples
+///
+/// ```
+/// use freelang_compiler::Value;
+///
+/// let int_val = Value::Integer(42);
+/// let str_val = Value::String("Hello".to_string());
+/// let arr_val = Value::Array(vec![Value::Integer(1), Value::Integer(2)]);
+/// let null_val = Value::Null;
+/// ```
+#[derive(Clone, Debug, PartialEq)]
 pub enum Value {
+    /// 64-bit signed integer
     Integer(i64),
+
+    /// Boolean value (true/false)
     Boolean(bool),
+
+    /// UTF-8 string
     String(String),
+
+    /// Array of values (heterogeneous)
     Array(Vec<Value>),
+
+    /// Struct with named fields
     Struct(HashMap<String, Value>),
-    Function(String, Vec<String>), // function_name, params
+
+    /// Function reference (name, parameter list)
+    Function(String, Vec<String>),
+
+    /// Null value (undefined, missing, or void)
     Null,
 }
 
@@ -242,13 +320,58 @@ pub enum Stmt {
 // Executor
 // ============================================================
 
+/// FreeLang expression and statement executor.
+///
+/// `Executor` evaluates expressions and executes statements, maintaining
+/// runtime state and tracking errors. It supports:
+/// - Variable declarations and access
+/// - Binary operations with type checking
+/// - Function calls with argument validation
+/// - Struct literals and field access
+/// - Array operations
+/// - Control flow (if/else, for loops)
+///
+/// # Error Handling
+///
+/// The executor accumulates errors without stopping execution, allowing
+/// comprehensive error reporting for partial code. Use `has_errors()`,
+/// `get_errors()`, or `print_errors()` to check and report errors.
+///
+/// # Examples
+///
+/// ```
+/// use freelang_compiler::{Executor, Stmt, Expr, Value};
+///
+/// let mut executor = Executor::new();
+///
+/// // Declare a variable
+/// executor.exec_stmt(&Stmt::VarDecl {
+///     name: "x".to_string(),
+///     value: Expr::Literal(Value::Integer(5)),
+/// });
+///
+/// // Check for errors
+/// if executor.has_errors() {
+///     executor.print_errors();
+/// }
+/// ```
 pub struct Executor {
     env: Environment,
     return_value: Option<Value>,
-    pub errors: Vec<RuntimeError>,  // Track errors without breaking execution
+    /// Runtime errors accumulated during execution
+    pub errors: Vec<RuntimeError>,
 }
 
 impl Executor {
+    /// Create a new executor with empty environment.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use freelang_compiler::Executor;
+    /// let mut executor = Executor::new();
+    /// assert!(!executor.has_errors());
+    /// ```
     pub fn new() -> Self {
         Executor {
             env: Environment::new(),
@@ -257,22 +380,73 @@ impl Executor {
         }
     }
 
-    /// Check if any errors occurred
+    /// Check if any errors occurred during execution.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use freelang_compiler::{Executor, Expr, Value};
+    ///
+    /// let mut executor = Executor::new();
+    /// // Reference undefined variable
+    /// executor.eval_expr(&Expr::Variable("undefined".to_string()));
+    /// assert!(executor.has_errors());
+    /// ```
     pub fn has_errors(&self) -> bool {
         !self.errors.is_empty()
     }
 
-    /// Get all recorded errors
+    /// Get all recorded errors.
+    ///
+    /// Returns a slice of all errors that occurred during execution.
+    /// Errors are preserved in order of occurrence.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use freelang_compiler::{Executor, Expr};
+    ///
+    /// let mut executor = Executor::new();
+    /// executor.eval_expr(&Expr::Variable("x".to_string()));
+    /// assert_eq!(executor.get_errors().len(), 1);
+    /// ```
     pub fn get_errors(&self) -> &[RuntimeError] {
         &self.errors
     }
 
-    /// Clear error log (for test isolation)
+    /// Clear all recorded errors.
+    ///
+    /// Useful for test isolation or starting fresh error tracking.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use freelang_compiler::{Executor, Expr};
+    ///
+    /// let mut executor = Executor::new();
+    /// executor.eval_expr(&Expr::Variable("x".to_string()));
+    /// assert!(executor.has_errors());
+    /// executor.clear_errors();
+    /// assert!(!executor.has_errors());
+    /// ```
     pub fn clear_errors(&mut self) {
         self.errors.clear();
     }
 
-    /// Print formatted error report
+    /// Print formatted error report to stderr.
+    ///
+    /// Displays all accumulated errors with user-friendly messages and hints.
+    /// Does nothing if no errors occurred.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use freelang_compiler::{Executor, Expr};
+    ///
+    /// let mut executor = Executor::new();
+    /// executor.eval_expr(&Expr::Variable("x".to_string()));
+    /// executor.print_errors();  // Prints to stderr
+    /// ```
     pub fn print_errors(&self) {
         if self.errors.is_empty() {
             return;
@@ -283,7 +457,36 @@ impl Executor {
         }
     }
 
-    // Evaluate expression
+    /// Evaluate an expression and return its value.
+    ///
+    /// Evaluates the given expression in the current environment, returning
+    /// its value. Records any errors that occur without stopping execution.
+    ///
+    /// Supported expressions:
+    /// - Literals: integer, boolean, string values
+    /// - Variables: lookup in environment
+    /// - Binary operations: arithmetic, comparison, logical
+    /// - Field access: struct.field
+    /// - Function calls: builtin and user-defined
+    /// - Array operations: append, indexing
+    ///
+    /// # Arguments
+    ///
+    /// * `expr` - The expression to evaluate
+    ///
+    /// # Returns
+    ///
+    /// The result value. On error, returns `Null` and records the error.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use freelang_compiler::{Executor, Expr, Value};
+    ///
+    /// let mut executor = Executor::new();
+    /// let result = executor.eval_expr(&Expr::Literal(Value::Integer(42)));
+    /// assert_eq!(result, Value::Integer(42));
+    /// ```
     pub fn eval_expr(&mut self, expr: &Expr) -> Value {
         match expr {
             Expr::Literal(val) => val.clone(),
@@ -539,7 +742,34 @@ impl Executor {
         }
     }
 
-    /// Execute statement - now tracks errors throughout execution
+    /// Execute a statement in the current environment.
+    ///
+    /// Executes the given statement, updating the environment as needed.
+    /// Records any errors that occur without stopping execution.
+    ///
+    /// Supported statements:
+    /// - Variable declarations: `var x = expr;`
+    /// - Variable assignments: `x = expr;`
+    /// - For loops: `for i in 0..10 { ... }`
+    /// - If/else: `if condition { ... } else { ... }`
+    /// - Return: `return expr;`
+    /// - Expressions: `expression;`
+    ///
+    /// # Arguments
+    ///
+    /// * `stmt` - The statement to execute
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use freelang_compiler::{Executor, Stmt, Expr, Value};
+    ///
+    /// let mut executor = Executor::new();
+    /// executor.exec_stmt(&Stmt::VarDecl {
+    ///     name: "x".to_string(),
+    ///     value: Expr::Literal(Value::Integer(10)),
+    /// });
+    /// ```
     pub fn exec_stmt(&mut self, stmt: &Stmt) {
         match stmt {
             Stmt::VarDecl { name, value } => {
