@@ -72,10 +72,15 @@ impl WorkQueue {
         }
     }
 
-    /// Add result
+    /// Add result - report errors if result storage fails
     pub fn add_result(&self, result: CompileResult) {
-        if let Ok(mut results) = self.results.lock() {
-            results.push(result);
+        match self.results.lock() {
+            Ok(mut results) => {
+                results.push(result);
+            }
+            Err(_e) => {
+                eprintln!("WorkerError: failed to store result for work_id {}", result.work_id);
+            }
         }
     }
 
@@ -293,8 +298,11 @@ impl ParallelCompiler {
             work_items.push(WorkItem::new(idx as u64, source.clone()));
         }
 
-        // Submit to queue
-        let _ = self.submit(work_items);
+        // Submit to queue - report errors to stderr
+        if let Err(e) = self.submit(work_items) {
+            eprintln!("CompilerError: failed to queue work: {}", e);
+            return vec![];
+        }
 
         // Spawn worker threads
         let mut handles = vec![];
@@ -307,7 +315,7 @@ impl ParallelCompiler {
                 worker.run();
             });
 
-            handles.push(handle);
+            handles.push((worker_id, handle));
         }
 
         // Wait for all work to complete
@@ -322,8 +330,11 @@ impl ParallelCompiler {
         thread::sleep(std::time::Duration::from_millis(50));
 
         // Wait for all worker threads to finish (prevents thread leaks)
-        for handle in handles {
-            let _ = handle.join();  // Join thread, ignoring panics
+        // Report any worker panics to stderr
+        for (worker_id, handle) in handles {
+            if let Err(_e) = handle.join() {
+                eprintln!("WorkerError: worker {} panicked", worker_id);
+            }
         }
 
         results
