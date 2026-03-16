@@ -18,6 +18,66 @@ use std::collections::HashMap;
 use std::any::Any;
 
 // ============================================================
+// Runtime Error Types
+// ============================================================
+
+#[derive(Clone, Debug)]
+pub enum RuntimeError {
+    UndefinedVariable(String),
+    UndefinedFunction(String),
+    TypeError {
+        expected: String,
+        got: String,
+        context: String,
+    },
+    DivisionByZero,
+    ArgumentError {
+        func: String,
+        expected: usize,
+        got: usize,
+    },
+    InvalidOperator {
+        op: String,
+        types: String,
+    },
+}
+
+impl RuntimeError {
+    /// Generate user-friendly error message
+    pub fn message(&self) -> String {
+        match self {
+            RuntimeError::UndefinedVariable(name) => {
+                format!("Error: undefined variable '{}'\nHint: declare it with 'var {} = value;'", name, name)
+            }
+            RuntimeError::UndefinedFunction(name) => {
+                format!("Error: undefined function '{}()'\nHint: check function name and definition", name)
+            }
+            RuntimeError::TypeError { expected, got, context } => {
+                format!(
+                    "Error: type mismatch in {}\nExpected: {}\nGot: {}",
+                    context, expected, got
+                )
+            }
+            RuntimeError::DivisionByZero => {
+                "Error: division by zero\nHint: check divisor is non-zero".to_string()
+            }
+            RuntimeError::ArgumentError { func, expected, got } => {
+                format!(
+                    "Error: function '{}()' expects {} argument(s), got {}\nHint: check function signature",
+                    func, expected, got
+                )
+            }
+            RuntimeError::InvalidOperator { op, types } => {
+                format!(
+                    "Error: operator '{}' cannot be applied to {} types",
+                    op, types
+                )
+            }
+        }
+    }
+}
+
+// ============================================================
 // Value Type (확장)
 // ============================================================
 
