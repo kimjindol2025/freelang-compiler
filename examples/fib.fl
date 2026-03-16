@@ -1,0 +1,80 @@
+// FreeLang Fibonacci Example
+// Phase 10: Self-Compilation Test Case
+
+fn fib(n: i32): i32 {
+    if n <= 1 {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn main(): i32 {
+    // Calculate fib(10)
+    let result = fib(10);
+
+    // Expected: 55
+    // fib(0) = 0
+    // fib(1) = 1
+    // fib(2) = 1
+    // fib(3) = 2
+    // fib(4) = 3
+    // fib(5) = 5
+    // fib(6) = 8
+    // fib(7) = 13
+    // fib(8) = 21
+    // fib(9) = 34
+    // fib(10) = 55
+
+    return result;
+}
+
+// Alternative: Iterative Fibonacci (more efficient)
+fn fib_iter(n: i32): i32 {
+    if n <= 1 {
+        return n;
+    }
+
+    let a = 0;
+    let b = 1;
+    let i = 2;
+
+    while i <= n {
+        let temp = a + b;
+        let a = b;
+        let b = temp;
+        let i = i + 1;
+    }
+
+    return b;
+}
+
+// Test function
+fn test_fib(): bool {
+    let test_cases = vec![
+        (0, 0),
+        (1, 1),
+        (2, 1),
+        (3, 2),
+        (4, 3),
+        (5, 5),
+        (6, 8),
+        (7, 13),
+        (8, 21),
+        (9, 34),
+        (10, 55),
+    ];
+
+    for case in test_cases {
+        let n = case.0;
+        let expected = case.1;
+        let result = fib(n);
+
+        if result != expected {
+            println!("FAIL: fib({}) = {}, expected {}", n, result, expected);
+            return false;
+        }
+    }
+
+    println!("PASS: All fib tests passed!");
+    return true;
+}
