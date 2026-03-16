@@ -245,6 +245,7 @@ pub enum Stmt {
 pub struct Executor {
     env: Environment,
     return_value: Option<Value>,
+    pub errors: Vec<RuntimeError>,  // Track errors without breaking execution
 }
 
 impl Executor {
@@ -252,16 +253,50 @@ impl Executor {
         Executor {
             env: Environment::new(),
             return_value: None,
+            errors: Vec::new(),
+        }
+    }
+
+    /// Check if any errors occurred
+    pub fn has_errors(&self) -> bool {
+        !self.errors.is_empty()
+    }
+
+    /// Get all recorded errors
+    pub fn get_errors(&self) -> &[RuntimeError] {
+        &self.errors
+    }
+
+    /// Clear error log (for test isolation)
+    pub fn clear_errors(&mut self) {
+        self.errors.clear();
+    }
+
+    /// Print formatted error report
+    pub fn print_errors(&self) {
+        if self.errors.is_empty() {
+            return;
+        }
+        eprintln!("\n=== {} Runtime Error(s) ===\n", self.errors.len());
+        for (idx, error) in self.errors.iter().enumerate() {
+            eprintln!("[Error {}] {}\n", idx + 1, error.message());
         }
     }
 
     // Evaluate expression
-    pub fn eval_expr(&self, expr: &Expr) -> Value {
+    pub fn eval_expr(&mut self, expr: &Expr) -> Value {
         match expr {
             Expr::Literal(val) => val.clone(),
 
             Expr::Variable(name) => {
-                self.env.get(name).unwrap_or(Value::Null)
+                match self.env.get(name) {
+                    Some(val) => val,
+                    None => {
+                        // Record error for undefined variable
+                        self.errors.push(RuntimeError::UndefinedVariable(name.clone()));
+                        Value::Null
+                    }
+                }
             }
 
             Expr::BinOp { left, op, right } => {
@@ -271,11 +306,29 @@ impl Executor {
             }
 
             Expr::FieldAccess { object, field } => {
-                match self.eval_expr(object) {
+                let obj_val = self.eval_expr(object);
+                match obj_val {
                     Value::Struct(fields) => {
-                        fields.get(field).cloned().unwrap_or(Value::Null)
+                        match fields.get(field) {
+                            Some(val) => val.clone(),
+                            None => {
+                                self.errors.push(RuntimeError::TypeError {
+                                    expected: format!("struct with field '{}'", field),
+                                    got: "struct without field".to_string(),
+                                    context: format!("field access '{}'", field),
+                                });
+                                Value::Null
+                            }
+                        }
                     }
-                    _ => Value::Null,
+                    _ => {
+                        self.errors.push(RuntimeError::TypeError {
+                            expected: "struct".to_string(),
+                            got: obj_val.to_string(),
+                            context: format!("field access '{}'", field),
+                        });
+                        Value::Null
+                    }
                 }
             }
 
@@ -284,12 +337,21 @@ impl Executor {
             }
 
             Expr::ArrayAppend { array, item } => {
-                match self.eval_expr(array) {
+                let arr_val = self.eval_expr(array);
+                match arr_val {
                     Value::Array(mut arr) => {
-                        arr.push(self.eval_expr(item));
+                        let item_val = self.eval_expr(item);
+                        arr.push(item_val);
                         Value::Array(arr)
                     }
-                    _ => Value::Null,
+                    _ => {
+                        self.errors.push(RuntimeError::TypeError {
+                            expected: "array".to_string(),
+                            got: arr_val.to_string(),
+                            context: "array append".to_string(),
+                        });
+                        Value::Null
+                    }
                 }
             }
 
@@ -303,23 +365,43 @@ impl Executor {
         }
     }
 
-    // Apply binary operators
-    fn apply_binop(&self, left: &Value, op: &str, right: &Value) -> Value {
+    // Apply binary operators with error detection
+    fn apply_binop(&mut self, left: &Value, op: &str, right: &Value) -> Value {
         match (left, right) {
             (Value::Integer(l), Value::Integer(r)) => {
                 let result = match op {
                     "+" => l + r,
                     "-" => l - r,
                     "*" => l * r,
-                    "/" => if *r != 0 { l / r } else { 0 },
-                    "%" => if *r != 0 { l % r } else { 0 },
+                    "/" => {
+                        if *r != 0 {
+                            l / r
+                        } else {
+                            self.errors.push(RuntimeError::DivisionByZero);
+                            0  // Return safe default, but record error
+                        }
+                    }
+                    "%" => {
+                        if *r != 0 {
+                            l % r
+                        } else {
+                            self.errors.push(RuntimeError::DivisionByZero);
+                            0
+                        }
+                    }
                     "==" => return Value::Boolean(l == r),
                     "!=" => return Value::Boolean(l != r),
                     "<" => return Value::Boolean(l < r),
                     ">" => return Value::Boolean(l > r),
                     "<=" => return Value::Boolean(l <= r),
                     ">=" => return Value::Boolean(l >= r),
-                    _ => 0,
+                    _ => {
+                        self.errors.push(RuntimeError::InvalidOperator {
+                            op: op.to_string(),
+                            types: "integers".to_string(),
+                        });
+                        0
+                    }
                 };
                 Value::Integer(result)
             }
@@ -328,14 +410,21 @@ impl Executor {
                 Value::String(format!("{}{}", l, r))
             }
 
-            _ => Value::Null,
+            _ => {
+                self.errors.push(RuntimeError::InvalidOperator {
+                    op: op.to_string(),
+                    types: format!("{} and {}", left.to_string(), right.to_string()),
+                });
+                Value::Null
+            }
         }
     }
 
-    // Built-in functions
-    fn call_builtin(&self, name: &str, args: &[Expr]) -> Value {
+    // Built-in functions with argument validation
+    fn call_builtin(&mut self, name: &str, args: &[Expr]) -> Value {
         match name {
             "println" => {
+                // println accepts any number of arguments
                 for arg in args {
                     println!("{}", self.eval_expr(arg).to_string());
                 }
@@ -343,27 +432,75 @@ impl Executor {
             }
 
             "length" => {
-                if let Some(arg) = args.first() {
-                    match self.eval_expr(arg) {
+                // length(x) - requires 1 argument
+                if args.is_empty() {
+                    self.errors.push(RuntimeError::ArgumentError {
+                        func: "length".to_string(),
+                        expected: 1,
+                        got: 0,
+                    });
+                    Value::Integer(0)
+                } else if args.len() > 1 {
+                    self.errors.push(RuntimeError::ArgumentError {
+                        func: "length".to_string(),
+                        expected: 1,
+                        got: args.len(),
+                    });
+                    Value::Integer(0)
+                } else {
+                    match self.eval_expr(&args[0]) {
                         Value::Array(arr) => Value::Integer(arr.len() as i64),
                         Value::String(s) => Value::Integer(s.len() as i64),
-                        _ => Value::Integer(0),
+                        v => {
+                            self.errors.push(RuntimeError::TypeError {
+                                expected: "array or string".to_string(),
+                                got: v.to_string(),
+                                context: "length() argument".to_string(),
+                            });
+                            Value::Integer(0)
+                        }
                     }
-                } else {
-                    Value::Integer(0)
                 }
             }
 
             "range" => {
-                // Returns an array [start, start+1, ..., end-1]
-                if args.len() >= 2 {
+                // range(start, end) - requires 2 arguments
+                if args.len() < 2 {
+                    self.errors.push(RuntimeError::ArgumentError {
+                        func: "range".to_string(),
+                        expected: 2,
+                        got: args.len(),
+                    });
+                    Value::Array(vec![])
+                } else if args.len() > 2 {
+                    self.errors.push(RuntimeError::ArgumentError {
+                        func: "range".to_string(),
+                        expected: 2,
+                        got: args.len(),
+                    });
+                    Value::Array(vec![])
+                } else {
                     let start = match self.eval_expr(&args[0]) {
                         Value::Integer(n) => n,
-                        _ => 0,
+                        v => {
+                            self.errors.push(RuntimeError::TypeError {
+                                expected: "integer".to_string(),
+                                got: v.to_string(),
+                                context: "range() start argument".to_string(),
+                            });
+                            0
+                        }
                     };
                     let end = match self.eval_expr(&args[1]) {
                         Value::Integer(n) => n,
-                        _ => 0,
+                        v => {
+                            self.errors.push(RuntimeError::TypeError {
+                                expected: "integer".to_string(),
+                                got: v.to_string(),
+                                context: "range() end argument".to_string(),
+                            });
+                            0
+                        }
                     };
 
                     let mut result = Vec::new();
@@ -371,24 +508,38 @@ impl Executor {
                         result.push(Value::Integer(i));
                     }
                     Value::Array(result)
-                } else {
-                    Value::Array(vec![])
                 }
             }
 
             "str" => {
-                if let Some(arg) = args.first() {
-                    Value::String(self.eval_expr(arg).to_string())
-                } else {
+                // str(x) - requires 1 argument
+                if args.is_empty() {
+                    self.errors.push(RuntimeError::ArgumentError {
+                        func: "str".to_string(),
+                        expected: 1,
+                        got: 0,
+                    });
                     Value::String(String::new())
+                } else if args.len() > 1 {
+                    self.errors.push(RuntimeError::ArgumentError {
+                        func: "str".to_string(),
+                        expected: 1,
+                        got: args.len(),
+                    });
+                    Value::String(String::new())
+                } else {
+                    Value::String(self.eval_expr(&args[0]).to_string())
                 }
             }
 
-            _ => Value::Null,
+            _ => {
+                self.errors.push(RuntimeError::UndefinedFunction(name.to_string()));
+                Value::Null
+            }
         }
     }
 
-    // Execute statement
+    /// Execute statement - now tracks errors throughout execution
     pub fn exec_stmt(&mut self, stmt: &Stmt) {
         match stmt {
             Stmt::VarDecl { name, value } => {
@@ -407,6 +558,13 @@ impl Executor {
                     self.env.set_ref(var, Value::Integer(i));
                     for stmt in body {
                         self.exec_stmt(stmt);
+                        // Continue executing even if errors occur
+                        if self.return_value.is_some() {
+                            break;  // Exit loop on return
+                        }
+                    }
+                    if self.return_value.is_some() {
+                        break;  // Exit loop on return
                     }
                 }
             }
@@ -416,10 +574,16 @@ impl Executor {
                 if cond_val.is_truthy() {
                     for stmt in then_body {
                         self.exec_stmt(stmt);
+                        if self.return_value.is_some() {
+                            break;  // Exit on return
+                        }
                     }
                 } else if let Some(els) = else_body {
                     for stmt in els {
                         self.exec_stmt(stmt);
+                        if self.return_value.is_some() {
+                            break;  // Exit on return
+                        }
                     }
                 }
             }

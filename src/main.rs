@@ -483,7 +483,7 @@ impl Challenge14Validator {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
 
-    // Parse CLI arguments
+    // Parse CLI arguments with improved error handling
     match args.get(1).map(|s| s.as_str()) {
         Some("--compile-aot") => {
             // Phase 10: Self-Compilation Verification
@@ -496,12 +496,26 @@ fn main() {
             run_integration_tests();
         }
         Some(arg) if arg.ends_with(".fl") => {
+            // Execute .fl file
+            if !Path::new(arg).exists() {
+                eprintln!("Error: failed to read '{}': file not found", arg);
+                std::process::exit(1);
+            }
             execute_file(arg);
         }
         Some("--help") | Some("-h") => {
             print_help();
         }
-        _ => {
+        Some(arg) if arg.starts_with("--") => {
+            // Unknown flag
+            eprintln!("Error: unknown option '{}'\nRun 'freelang --help' for usage.", arg);
+            std::process::exit(1);
+        }
+        Some(arg) => {
+            eprintln!("Error: unknown argument '{}'\nRun 'freelang --help' for usage.", arg);
+            std::process::exit(1);
+        }
+        None => {
             // Default: run Challenge 14 validator + REPL
             run_default_mode();
         }
@@ -833,7 +847,8 @@ fn execute_file(filename: &str) {
             println!("\n✅ File loaded successfully");
         }
         Err(e) => {
-            println!("❌ Error: Failed to read file '{}': {}", filename, e);
+            eprintln!("Error: failed to read '{}': {}", filename, e);
+            std::process::exit(1);
         }
     }
 }
